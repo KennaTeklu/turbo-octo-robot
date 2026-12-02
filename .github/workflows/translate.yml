@@ -1,0 +1,139 @@
+name: translate
+
+# Self-contained translation engine (turbo-octo-robot is PUBLIC => unlimited
+# Actions minutes). All data + scripts live in THIS repo; jobs push checkpoints
+# and assembled translations back to THIS repo with the built-in GITHUB_TOKEN.
+# Zero secrets, zero cross-repo access needed.
+#
+# Finished files are later synced into KennaTeklu/crispy-tribble (the blog)
+# by an external sync step, committed there as "update".
+on:
+  workflow_dispatch:
+    inputs:
+      langs:
+        description: 'Space-separated language codes (blank = default 16)'
+        default: ''
+      body_parts:
+        description: 'Body shards per language'
+        default: '4'
+  schedule:
+    - cron: '30 2,10,18 * * *'   # resumes unfinished work 3x daily
+
+permissions:
+  contents: write
+
+concurrency:
+  group: translate
+  cancel-in-progress: false
+
+jobs:
+  matrix:
+    runs-on: ubuntu-latest
+    outputs:
+      jobs: ${{ steps.set.outputs.jobs }}
+    steps:
+      - id: set
+        env:
+          INPUT_LANGS: ${{ inputs.langs }}
+          PARTS: ${{ inputs.body_parts }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          langs = os.environ.get('INPUT_LANGS') or ''
+          langs = langs.split() or 'es fr de pt-BR ja zh-CN ru ar it ko hi tr id vi pl nl'.split()
+          parts = int(os.environ.get('PARTS') or 4)
+          jobs = [{'lang': l, 'scope': 'chrome', 'part': 0, 'parts': 1} for l in langs]
+          for l in langs:
+              jobs += [{'lang': l, 'scope': 'body', 'part': k, 'parts': parts} for k in range(parts)]
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+              f.write(f"jobs={json.dumps(jobs)}\n")
+          print('total jobs:', len(jobs))
+          PY
+
+  translate:
+    needs: matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        include: ${{ fromJson(needs.matrix.outputs.jobs) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # full history — push step uses git pull --rebase
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - run: pip install deep-translator
+
+      - name: Translate (${{ matrix.lang }} ${{ matrix.scope }} part ${{ matrix.part }}/${{ matrix.parts }})
+        working-directory: scripts/translate
+        run: |
+          ARGS="--workers 4"
+          if [ "${{ matrix.scope }}" = "body" ]; then
+            ARGS="$ARGS --scope body --part ${{ matrix.part }} --parts ${{ matrix.parts }}"
+          else
+            ARGS="$ARGS --scope chrome"
+          fi
+          python3 translator_cloud.py "${{ matrix.lang }}" $ARGS
+          echo "--- progress ---"; tail -5 "work/t/${{ matrix.lang }}.log" || true
+
+      - name: Push checkpoint
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          if [ "${{ matrix.scope }}" = "body" ]; then
+            F="scripts/translate/work/t/${{ matrix.lang }}.body${{ matrix.part }}.json"
+          else
+            F="scripts/translate/work/t/${{ matrix.lang }}.json"
+          fi
+          git add "$F"
+          if git diff --staged --quiet; then echo "nothing to commit"; exit 0; fi
+          git commit -m "update"
+          for i in 1 2 3 4 5 6 7 8; do
+            git pull --rebase origin main && git push && { echo pushed; exit 0; } || sleep $((i*5))
+          done
+          echo "push failed after retries"; exit 1
+
+  assemble:
+    needs: translate
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - run: pip install lxml cssselect
+
+      - name: Assemble every language with checkpoints
+        working-directory: scripts/translate
+        run: |
+          LANGS=""
+          for f in work/t/*.json; do
+            b=$(basename "$f" .json); b="${b%%.body*}"
+            case "$LANGS" in *" $b "*) ;; *) LANGS="$LANGS $b ";; esac
+          done
+          echo "languages:$LANGS"
+          for L in $LANGS; do python3 assemble.py "$L" || true; done
+          python3 progress.py || true
+
+      - name: Push translations
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add translations/ scripts/translate/work/t/
+          if git diff --staged --quiet; then echo "nothing to commit"; exit 0; fi
+          git commit -m "update"
+          for i in 1 2 3 4 5 6 7 8; do
+            git pull --rebase origin main && git push && { echo pushed; exit 0; } || sleep $((i*5))
+          done
+          echo "push failed after retries"; exit 1
