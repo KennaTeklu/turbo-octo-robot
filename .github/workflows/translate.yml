@@ -50,8 +50,13 @@ jobs:
           bparts = int(os.environ.get('BPARTS') or 12)
           jobs = []
           for l in langs:
-              jobs += [{'lang': l, 'scope': 'chrome', 'part': k, 'parts': cparts} for k in range(cparts)]
-              jobs += [{'lang': l, 'scope': 'body', 'part': k, 'parts': bparts} for k in range(bparts)]
+              # chrome part 0 per language => self-hosted (user's machine guarantees UI-chrome
+              # progress even if GitHub-hosted runners are slow); all else => ubuntu-latest.
+              for k in range(cparts):
+                  runner = 'self-hosted' if k == 0 else 'ubuntu-latest'
+                  jobs.append({'lang': l, 'scope': 'chrome', 'part': k, 'parts': cparts, 'runner': runner})
+              for k in range(bparts):
+                  jobs.append({'lang': l, 'scope': 'body', 'part': k, 'parts': bparts, 'runner': 'ubuntu-latest'})
           with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
               f.write(f"jobs={json.dumps(jobs)}\n")
           print('total jobs:', len(jobs))
@@ -59,7 +64,7 @@ jobs:
 
   translate:
     needs: matrix
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 350
     strategy:
       fail-fast: false
