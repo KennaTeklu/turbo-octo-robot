@@ -23,7 +23,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: translate
+  group: translate-v2
   cancel-in-progress: true
 
 jobs:
