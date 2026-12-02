@@ -33,7 +33,7 @@ def main():
     trans={}
     tdir=os.path.join(WORK,"t")
     for fn in sorted(os.listdir(tdir)):
-        if fn==f"{lang}.json" or fn.startswith(f"{lang}.body"):
+        if fn==f"{lang}.json" or fn.startswith(f"{lang}.body") or fn.startswith(f"{lang}.chrome"):
             if fn.endswith(".json"):
                 try:
                     trans.update(json.load(open(os.path.join(tdir,fn),encoding="utf-8")))

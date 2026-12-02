@@ -5,17 +5,21 @@ name: translate
 # and assembled translations back to THIS repo with the built-in GITHUB_TOKEN.
 # Zero secrets, zero cross-repo access needed.
 #
-# Finished files are later synced into KennaTeklu/crispy-tribble (the blog)
-# by an external sync step, committed there as "update".
+# Sharding: chrome 4 parts (~10k each), body 12 parts (~9.5k each) => 256 jobs
+# (GitHub matrix cap). Each job finishes in <4h, well under the 6h runner max.
+# Push step runs `if: always()` so partial checkpoints survive even on timeout.
 on:
   workflow_dispatch:
     inputs:
       langs:
         description: 'Space-separated language codes (blank = default 16)'
         default: ''
+      chrome_parts:
+        description: 'Chrome shards per language'
+        default: '4'
       body_parts:
         description: 'Body shards per language'
-        default: '4'
+        default: '12'
   schedule:
     - cron: '30 2,10,18 * * *'   # resumes unfinished work 3x daily
 
@@ -23,7 +27,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: translate-v2
+  group: translate-v3
   cancel-in-progress: true
 
 jobs:
@@ -35,16 +39,19 @@ jobs:
       - id: set
         env:
           INPUT_LANGS: ${{ inputs.langs }}
-          PARTS: ${{ inputs.body_parts }}
+          CPARTS: ${{ inputs.chrome_parts }}
+          BPARTS: ${{ inputs.body_parts }}
         run: |
           python3 - <<'PY'
           import json, os
           langs = os.environ.get('INPUT_LANGS') or ''
           langs = langs.split() or 'es fr de pt-BR ja zh-CN ru ar it ko hi tr id vi pl nl'.split()
-          parts = int(os.environ.get('PARTS') or 4)
-          jobs = [{'lang': l, 'scope': 'chrome', 'part': 0, 'parts': 1} for l in langs]
+          cparts = int(os.environ.get('CPARTS') or 4)
+          bparts = int(os.environ.get('BPARTS') or 12)
+          jobs = []
           for l in langs:
-              jobs += [{'lang': l, 'scope': 'body', 'part': k, 'parts': parts} for k in range(parts)]
+              jobs += [{'lang': l, 'scope': 'chrome', 'part': k, 'parts': cparts} for k in range(cparts)]
+              jobs += [{'lang': l, 'scope': 'body', 'part': k, 'parts': bparts} for k in range(bparts)]
           with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
               f.write(f"jobs={json.dumps(jobs)}\n")
           print('total jobs:', len(jobs))
@@ -62,7 +69,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0   # full history — push step uses git pull --rebase
+          fetch-depth: 0
 
       - uses: actions/setup-python@v5
         with:
@@ -73,24 +80,21 @@ jobs:
       - name: Translate (${{ matrix.lang }} ${{ matrix.scope }} part ${{ matrix.part }}/${{ matrix.parts }})
         working-directory: scripts/translate
         run: |
-          ARGS="--workers 4"
-          if [ "${{ matrix.scope }}" = "body" ]; then
-            ARGS="$ARGS --scope body --part ${{ matrix.part }} --parts ${{ matrix.parts }}"
-          else
-            ARGS="$ARGS --scope chrome"
-          fi
-          python3 translator_cloud.py "${{ matrix.lang }}" $ARGS
+          python3 translator_cloud.py "${{ matrix.lang }}" \
+            --scope ${{ matrix.scope }} --part ${{ matrix.part }} --parts ${{ matrix.parts }} --workers 4
           echo "--- progress ---"; tail -5 "work/t/${{ matrix.lang }}.log" || true
 
       - name: Push checkpoint
+        if: always()
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          if [ "${{ matrix.scope }}" = "body" ]; then
-            F="scripts/translate/work/t/${{ matrix.lang }}.body${{ matrix.part }}.json"
-          else
+          if [ "${{ matrix.parts }}" = "1" ]; then
             F="scripts/translate/work/t/${{ matrix.lang }}.json"
+          else
+            F="scripts/translate/work/t/${{ matrix.lang }}.${{ matrix.scope }}${{ matrix.part }}.json"
           fi
+          if [ ! -f "$F" ]; then echo "no checkpoint file $F"; exit 0; fi
           git add "$F"
           if git diff --staged --quiet; then echo "nothing to commit"; exit 0; fi
           git commit -m "update"
@@ -119,7 +123,7 @@ jobs:
         run: |
           LANGS=""
           for f in work/t/*.json; do
-            b=$(basename "$f" .json); b="${b%%.body*}"
+            b=$(basename "$f" .json); b="${b%%.*}"
             case "$LANGS" in *" $b "*) ;; *) LANGS="$LANGS $b ";; esac
           done
           echo "languages:$LANGS"

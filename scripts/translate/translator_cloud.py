@@ -100,7 +100,7 @@ def main():
     lang = a.lang
     glang = GOOGLE_LANG_MAP.get(lang, lang)
     scope = shard_ids(load_scope(a.scope), a.part, a.parts)
-    base = f'{lang}.body{a.part}.json' if (a.scope == 'body' and a.parts > 1) else f'{lang}.json'
+    base = f'{lang}.{a.scope}{a.part}.json' if a.parts > 1 else f'{lang}.json'
     out_path = os.path.join(WORK, 't', base)
     log_path = os.path.join(WORK, 't', f'{lang}.log')
     global done
