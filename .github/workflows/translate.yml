@@ -8,6 +8,11 @@ name: translate
 # Sharding: chrome 4 parts (~10k each), body 12 parts (~9.5k each) => 256 jobs
 # (GitHub matrix cap). Each job finishes in <4h, well under the 6h runner max.
 # Push step runs `if: always()` so partial checkpoints survive even on timeout.
+#
+# NOTE: all jobs run on ubuntu-latest. A self-hosted Windows runner was tried
+# before but its `run:` steps invoke WSL bash (not installed) and setup-python
+# fails there, so chrome shard 0 always died. Don't re-add self-hosted unless
+# WSL bash + python are actually installed on that machine.
 on:
   workflow_dispatch:
     inputs:
@@ -28,7 +33,9 @@ permissions:
 
 concurrency:
   group: translate-v3
-  cancel-in-progress: true
+  # false: a newly scheduled run must NOT kill the previous one mid-translation
+  # (this cancellation was killing the long 256-job runs 3x daily).
+  cancel-in-progress: false
 
 jobs:
   matrix:
@@ -50,13 +57,10 @@ jobs:
           bparts = int(os.environ.get('BPARTS') or 12)
           jobs = []
           for l in langs:
-              # chrome part 0 per language => self-hosted (user's machine guarantees UI-chrome
-              # progress even if GitHub-hosted runners are slow); all else => ubuntu-latest.
               for k in range(cparts):
-                  runner = 'self-hosted' if k == 0 else 'ubuntu-latest'
-                  jobs.append({'lang': l, 'scope': 'chrome', 'part': k, 'parts': cparts, 'runner': runner})
+                  jobs.append({'lang': l, 'scope': 'chrome', 'part': k, 'parts': cparts})
               for k in range(bparts):
-                  jobs.append({'lang': l, 'scope': 'body', 'part': k, 'parts': bparts, 'runner': 'ubuntu-latest'})
+                  jobs.append({'lang': l, 'scope': 'body', 'part': k, 'parts': bparts})
           with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
               f.write(f"jobs={json.dumps(jobs)}\n")
           print('total jobs:', len(jobs))
@@ -64,8 +68,11 @@ jobs:
 
   translate:
     needs: matrix
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-latest
     timeout-minutes: 350
+    defaults:
+      run:
+        shell: bash
     strategy:
       fail-fast: false
       max-parallel: 20
@@ -104,7 +111,7 @@ jobs:
           if git diff --staged --quiet; then echo "nothing to commit"; exit 0; fi
           git commit -m "update"
           for i in 1 2 3 4 5 6 7 8; do
-            git pull --rebase origin main && git push && { echo pushed; exit 0; } || sleep $((i*5))
+            git pull --rebase --autostash origin main && git push && { echo pushed; exit 0; } || sleep $((i*5))
           done
           echo "push failed after retries"; exit 1
 
@@ -112,6 +119,9 @@ jobs:
     needs: translate
     if: always()
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
         with:
@@ -143,6 +153,6 @@ jobs:
           if git diff --staged --quiet; then echo "nothing to commit"; exit 0; fi
           git commit -m "update"
           for i in 1 2 3 4 5 6 7 8; do
-            git pull --rebase origin main && git push && { echo pushed; exit 0; } || sleep $((i*5))
+            git pull --rebase --autostash origin main && git push && { echo pushed; exit 0; } || sleep $((i*5))
           done
           echo "push failed after retries"; exit 1
